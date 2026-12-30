@@ -109,7 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       >
         {/* Brand header */}
         <div className="flex h-16 items-center justify-between px-5 border-b border-border shrink-0">
-          <Link to="/dashboard" className="flex items-center">
+          <Link to="/" className="flex items-center">
             <BrandMark />
           </Link>
           <button
@@ -208,7 +208,7 @@ interface MobileTopBarProps {
 export const MobileTopBar: React.FC<MobileTopBarProps> = ({ onOpenSidebar }) => {
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center justify-between bg-paper-white border-b border-border px-4 lg:hidden">
-      <Link to="/dashboard" className="flex items-center">
+      <Link to="/" className="flex items-center">
         <BrandMark size="sm" />
       </Link>
       <div className="flex items-center gap-2">
