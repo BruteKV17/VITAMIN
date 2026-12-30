@@ -218,6 +218,22 @@ export const userProvidedTranscriptProvider: TranscriptProvider = {
 };
 
 /**
+ * Resolves the transcript API base URL:
+ * 1. Explicit `VITE_TRANSCRIPT_API_URL` (trailing slash stripped) when set.
+ * 2. Same-origin `/api` in production builds so co-deployed Vercel apps still call `/api/transcript`.
+ */
+const resolveTranscriptBaseUrl = (): string | null => {
+  const configured = import.meta.env.VITE_TRANSCRIPT_API_URL?.trim();
+  if (configured) {
+    return configured.replace(/\/$/, '');
+  }
+  if (import.meta.env.PROD && typeof window !== 'undefined') {
+    return `${window.location.origin}/api`;
+  }
+  return null;
+};
+
+/**
  * Provider 2: Authorized server-side caption retrieval provider.
  * Uses Firebase ID token for authentication; keeps all API credentials server-side.
  * Never exposes endpoint URLs or env variable names to end users.
@@ -225,9 +241,9 @@ export const userProvidedTranscriptProvider: TranscriptProvider = {
 export const authorizedCaptionProvider: TranscriptProvider = {
   id: 'authorized_captions',
   label: 'Authorized captions',
-  isConfigured: () => Boolean(import.meta.env.VITE_TRANSCRIPT_API_URL?.trim()),
+  isConfigured: () => Boolean(resolveTranscriptBaseUrl()),
   fetch: async (ctx, signal) => {
-    const endpoint = import.meta.env.VITE_TRANSCRIPT_API_URL?.trim();
+    const endpoint = resolveTranscriptBaseUrl();
     if (!endpoint) {
       return unavailableResult(
         'TRANSCRIPT_UNAVAILABLE',
@@ -240,7 +256,7 @@ export const authorizedCaptionProvider: TranscriptProvider = {
     let response: Response;
     try {
       response = await fetch(
-        `${endpoint.replace(/\/$/, '')}/transcript?videoId=${encodeURIComponent(ctx.videoId)}`,
+        `${endpoint}/transcript?videoId=${encodeURIComponent(ctx.videoId)}`,
         {
           method: 'GET',
           signal: initialScoped.signal,
@@ -258,6 +274,7 @@ export const authorizedCaptionProvider: TranscriptProvider = {
           'authorized_captions',
         );
       }
+      console.warn('[transcript] network request failed');
       return unavailableResult(
         'PROVIDER_UNAVAILABLE',
         'We could not reach the caption service right now. Please retry or add a transcript manually.',
@@ -268,7 +285,6 @@ export const authorizedCaptionProvider: TranscriptProvider = {
     }
 
     try {
-
       if (response.status === 401 || response.status === 403) {
         let serverErrorCode: string | undefined;
         try {
@@ -277,6 +293,10 @@ export const authorizedCaptionProvider: TranscriptProvider = {
         } catch {
           // ignore non-JSON body
         }
+        console.warn('[transcript] auth/permission response', {
+          status: response.status,
+          errorCode: serverErrorCode ?? 'UNKNOWN',
+        });
 
         if (serverErrorCode === 'CREATOR_AUTH_REQUIRED') {
           return unavailableResult(
@@ -294,6 +314,7 @@ export const authorizedCaptionProvider: TranscriptProvider = {
       }
 
       if (response.status === 402) {
+        console.warn('[transcript] insufficient provider credits', { status: 402 });
         return unavailableResult(
           'PROVIDER_UNAVAILABLE',
           'Automatic caption processing is temporarily unavailable. Please try again later or add a transcript below.',
@@ -302,6 +323,7 @@ export const authorizedCaptionProvider: TranscriptProvider = {
       }
 
       if (response.status === 429) {
+        console.warn('[transcript] rate/quota limit reached', { status: 429 });
         return unavailableResult(
           'PROVIDER_UNAVAILABLE',
           'You have reached your temporary caption request limit. Please try again later or add a transcript below.',
@@ -310,6 +332,17 @@ export const authorizedCaptionProvider: TranscriptProvider = {
       }
 
       if (response.status === 404) {
+        let serverErrorCode: string | undefined;
+        try {
+          const errBody = (await response.json()) as { errorCode?: unknown };
+          if (typeof errBody.errorCode === 'string') serverErrorCode = errBody.errorCode;
+        } catch {
+          // ignore non-JSON body
+        }
+        console.warn('[transcript] 404 response', {
+          status: 404,
+          errorCode: serverErrorCode ?? 'NOT_FOUND',
+        });
         return unavailableResult(
           'TRANSCRIPT_UNAVAILABLE',
           "Vitamin couldn't access captions for this video.",
@@ -486,7 +519,7 @@ export const authorizedCaptionProvider: TranscriptProvider = {
 };
 
 export const hasConfiguredTranscriptProvider = (): boolean =>
-  Boolean(import.meta.env.VITE_TRANSCRIPT_API_URL?.trim());
+  Boolean(resolveTranscriptBaseUrl());
 
 export interface RetrieveTranscriptParams extends TranscriptProviderContext {
   providers?: TranscriptProvider[];
