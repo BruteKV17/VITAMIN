@@ -1,4 +1,4 @@
-export type YouTubeUrlFormat = 'watch' | 'short_url' | 'shorts' | 'embed';
+export type YouTubeUrlFormat = 'watch' | 'short_url' | 'shorts' | 'embed' | 'live';
 
 export interface ParsedYouTubeUrl {
   valid: true;
@@ -23,6 +23,8 @@ const VIDEO_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
  * - youtu.be/<id>
  * - youtube.com/shorts/<id>
  * - youtube.com/embed/<id>
+ * - youtube.com/live/<id>
+ * - Mobile YouTube URLs (m.youtube.com)
  *
  * Note: URL validity does NOT imply caption or transcript availability.
  */
@@ -65,11 +67,14 @@ export const parseYouTubeUrl = (rawInput: string): YouTubeUrlValidationResult =>
     } else if (pathParts[0] === 'embed' && pathParts[1]) {
       videoId = pathParts[1];
       format = 'embed';
+    } else if (pathParts[0] === 'live' && pathParts[1]) {
+      videoId = pathParts[1];
+      format = 'live';
     } else if (parsed.pathname === '/playlist' && parsed.searchParams.get('list')) {
       return {
         valid: false,
         error:
-          'Playlist-only URLs are not yet supported in Phase 1. Please paste a specific video URL (watch, youtu.be, shorts, or embed).',
+          'Playlist-only URLs are not yet supported. Please paste a specific video URL (watch, youtu.be, shorts, embed, or live).',
       };
     }
   } else {
