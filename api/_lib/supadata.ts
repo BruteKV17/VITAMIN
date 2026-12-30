@@ -181,6 +181,91 @@ export const estimateDurationSeconds = (segments: NormalizedSegment[]): number =
     segments.reduce((max, s) => Math.max(max, s.endSeconds ?? s.startSeconds ?? 0), 0),
   );
 
+export type NetworkFailureKind =
+  | 'abort'
+  | 'timeout'
+  | 'dns'
+  | 'connection_reset'
+  | 'tls'
+  | 'network'
+  | 'unknown';
+
+const truncateSafe = (value: unknown, maxLen = 180): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
+};
+
+export const classifyNetworkError = (err: unknown): NetworkFailureKind => {
+  const e = err as {
+    name?: string;
+    code?: string;
+    message?: string;
+    cause?: { code?: string; name?: string; message?: string };
+  };
+  const name = (e?.name ?? '').toLowerCase();
+  const code = (e?.code ?? e?.cause?.code ?? '').toUpperCase();
+  const msg = `${e?.message ?? ''} ${e?.cause?.message ?? ''}`.toLowerCase();
+
+  if (name === 'aborterror' || code === 'ABORT_ERR') return 'abort';
+  if (name === 'timeouterror' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT' || msg.includes('timeout')) {
+    return 'timeout';
+  }
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || msg.includes('getaddrinfo')) return 'dns';
+  if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'UND_ERR_SOCKET' || msg.includes('socket hang up')) {
+    return 'connection_reset';
+  }
+  if (
+    code.startsWith('CERT_') ||
+    code.startsWith('ERR_TLS_') ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    msg.includes('certificate') ||
+    msg.includes('tls')
+  ) {
+    return 'tls';
+  }
+  if (code === 'ECONNREFUSED' || code === 'ENETUNREACH' || name === 'typeerror' && msg.includes('fetch failed')) {
+    return 'network';
+  }
+  return 'unknown';
+};
+
+const readSafeUpstreamError = async (
+  resp: Response,
+): Promise<{ contentType: string; upstreamErrorCode?: string; upstreamErrorMessage?: string }> => {
+  const contentType = resp.headers.get('content-type') ?? 'unknown';
+  try {
+    if (contentType.includes('application/json')) {
+      const json = (await resp.clone().json()) as {
+        error?: unknown;
+        errorCode?: unknown;
+        message?: unknown;
+        code?: unknown;
+      };
+      const upstreamErrorCode =
+        truncateSafe(json.errorCode) ??
+        truncateSafe(json.code) ??
+        (typeof json.error === 'string' ? truncateSafe(json.error, 64) : undefined);
+      const upstreamErrorMessage =
+        truncateSafe(json.message) ??
+        (typeof json.error === 'string' ? truncateSafe(json.error) : undefined);
+      return {
+        contentType,
+        ...(upstreamErrorCode ? { upstreamErrorCode } : {}),
+        ...(upstreamErrorMessage ? { upstreamErrorMessage } : {}),
+      };
+    }
+    const text = await resp.clone().text();
+    return {
+      contentType,
+      ...(truncateSafe(text) ? { upstreamErrorMessage: truncateSafe(text) } : {}),
+    };
+  } catch {
+    return { contentType };
+  }
+};
+
 export const getCacheKey = (videoId: string, lang: string): string =>
   `${videoId}_${lang.toLowerCase().replace(/[^a-z0-9-]/g, '') || 'en'}`;
 
@@ -342,26 +427,65 @@ export const handleTranscriptRequest = async (
 
     // Stage 1: Native captions first (minimizes AI transcription costs).
     stage('supadata_request', 'start', { mode: 'native', videoId });
-    const nativeResp = await callSupadataTranscript({
-      fetchImpl: deps.fetchImpl,
-      apiKey,
-      videoUrl: canonicalUrl,
+    const nativeStartedAt = Date.now();
+    let nativeResp: Response;
+    try {
+      nativeResp = await callSupadataTranscript({
+        fetchImpl: deps.fetchImpl,
+        apiKey,
+        videoUrl: canonicalUrl,
+        mode: 'native',
+        lang: rawLang || undefined,
+      });
+    } catch (fetchErr) {
+      const durationMs = Date.now() - nativeStartedAt;
+      const exceptionKind = classifyNetworkError(fetchErr);
+      const errObj = fetchErr instanceof Error ? fetchErr : new Error(String(fetchErr));
+      stage('supadata_request', 'end', {
+        mode: 'native',
+        fetchCompleted: false,
+        reachedSupadata: false,
+        durationMs,
+        exceptionKind,
+        errorName: errObj.name,
+        errorMessage: truncateSafe(errObj.message),
+      });
+      await deps.store.recordUsageStats(uid, dateKey, { failedRequests: 1 }).catch(() => {});
+      res.status(502).json({
+        errorCode: 'PROVIDER_UNAVAILABLE',
+        error: 'Failed to reach the transcript provider.',
+      });
+      return;
+    }
+
+    const nativeDurationMs = Date.now() - nativeStartedAt;
+    const nativeContentType = nativeResp.headers.get('content-type') ?? 'unknown';
+    stage('supadata_request', 'end', {
       mode: 'native',
-      lang: rawLang || undefined,
+      fetchCompleted: true,
+      reachedSupadata: true,
+      durationMs: nativeDurationMs,
+      upstreamStatus: nativeResp.status,
+      upstreamContentType: nativeContentType,
     });
-    stage('supadata_request', 'end', { mode: 'native', status: nativeResp.status });
 
     if (nativeResp.status === 401) {
+      const meta = await readSafeUpstreamError(nativeResp);
+      stage('supadata_request', 'end', { mode: 'native', classification: 'PROVIDER_AUTH_ERROR', ...meta });
       await deps.store.recordUsageStats(uid, dateKey, { failedRequests: 1 });
       res.status(502).json({ errorCode: 'PROVIDER_AUTH_ERROR', error: 'Caption provider authentication failed.' });
       return;
     }
     if (nativeResp.status === 402) {
+      const meta = await readSafeUpstreamError(nativeResp);
+      stage('supadata_request', 'end', { mode: 'native', classification: 'INSUFFICIENT_CREDITS', ...meta });
       await deps.store.recordUsageStats(uid, dateKey, { failedRequests: 1 });
       res.status(402).json({ errorCode: 'INSUFFICIENT_CREDITS', error: 'Caption provider credit limit reached.' });
       return;
     }
     if (nativeResp.status === 429) {
+      const meta = await readSafeUpstreamError(nativeResp);
+      stage('supadata_request', 'end', { mode: 'native', classification: 'RATE_LIMITED', ...meta });
       await deps.store.recordUsageStats(uid, dateKey, { failedRequests: 1 });
       res.status(429).json({
         errorCode: 'RATE_LIMITED',
@@ -369,27 +493,74 @@ export const handleTranscriptRequest = async (
       });
       return;
     }
+    if (nativeResp.status >= 500) {
+      const meta = await readSafeUpstreamError(nativeResp);
+      stage('supadata_request', 'end', { mode: 'native', classification: 'UPSTREAM_ERROR', ...meta });
+      await deps.store.recordUsageStats(uid, dateKey, { failedRequests: 1 });
+      res.status(502).json({
+        errorCode: 'UPSTREAM_ERROR',
+        error: 'The caption provider returned a server error. Please retry shortly.',
+      });
+      return;
+    }
 
     if (nativeResp.status === 200) {
-      const data = (await nativeResp.json()) as {
+      let data: {
         content?: unknown;
         lang?: string;
         availableLangs?: string[];
       };
+      try {
+        data = (await nativeResp.json()) as {
+          content?: unknown;
+          lang?: string;
+          availableLangs?: string[];
+        };
+      } catch (parseErr) {
+        const errObj = parseErr instanceof Error ? parseErr : new Error(String(parseErr));
+        stage('response_construction', 'end', {
+          classification: 'INVALID_UPSTREAM_RESPONSE',
+          upstreamStatus: 200,
+          upstreamContentType: nativeContentType,
+          errorName: errObj.name,
+          errorMessage: truncateSafe(errObj.message),
+        });
+        await deps.store.recordUsageStats(uid, dateKey, { failedRequests: 1 }).catch(() => {});
+        res.status(502).json({
+          errorCode: 'INVALID_UPSTREAM_RESPONSE',
+          error: 'The caption provider returned an unreadable response.',
+        });
+        return;
+      }
+
       const segments = normalizeSupadataContent(data.content);
       if (segments.length > 0) {
         const durationSeconds = estimateDurationSeconds(segments);
         const resolvedLang = data.lang ?? lang;
-        await deps.store.saveCachedTranscript(cacheKey, {
-          videoId,
-          lang: resolvedLang,
-          availableLangs: data.availableLangs ?? [],
-          segments,
-          mode: 'native',
-          durationSeconds,
-        });
-        await deps.store.recordUsageStats(uid, dateKey, { durationSeconds });
 
+        // Cache persistence should never discard a valid transcript response (e.g., if >1MB Firestore doc limit).
+        try {
+          await deps.store.saveCachedTranscript(cacheKey, {
+            videoId,
+            lang: resolvedLang,
+            availableLangs: data.availableLangs ?? [],
+            segments,
+            mode: 'native',
+            durationSeconds,
+          });
+        } catch (cacheErr) {
+          const errObj = cacheErr instanceof Error ? cacheErr : new Error(String(cacheErr));
+          stage('firestore_cache_check', 'end', {
+            cacheWriteFailed: true,
+            segmentCount: segments.length,
+            errorName: errObj.name,
+            errorMessage: truncateSafe(errObj.message),
+          });
+        }
+
+        await deps.store.recordUsageStats(uid, dateKey, { durationSeconds }).catch(() => {});
+
+        stage('response_construction', 'start', { status: 200, cached: false, segmentCount: segments.length });
         res.status(200).json({
           videoId,
           lang: resolvedLang,
@@ -398,12 +569,31 @@ export const handleTranscriptRequest = async (
           mode: 'native',
           cached: false,
         });
+        stage('response_construction', 'end', { status: 200, cached: false });
         return;
       }
     }
 
     if (nativeResp.status === 202) {
-      const data = (await nativeResp.json()) as { jobId?: string };
+      let data: { jobId?: string };
+      try {
+        data = (await nativeResp.json()) as { jobId?: string };
+      } catch (parseErr) {
+        const errObj = parseErr instanceof Error ? parseErr : new Error(String(parseErr));
+        stage('response_construction', 'end', {
+          classification: 'INVALID_UPSTREAM_RESPONSE',
+          upstreamStatus: 202,
+          upstreamContentType: nativeContentType,
+          errorName: errObj.name,
+          errorMessage: truncateSafe(errObj.message),
+        });
+        res.status(502).json({
+          errorCode: 'INVALID_UPSTREAM_RESPONSE',
+          error: 'The caption provider returned an unreadable job response.',
+        });
+        return;
+      }
+
       if (data.jobId && JOB_ID_REGEX.test(data.jobId)) {
         await deps.store.createSupadataJob({
           jobId: data.jobId,
@@ -530,8 +720,16 @@ export const handleTranscriptRequest = async (
       errorCode: genResp.status === 402 ? 'INSUFFICIENT_CREDITS' : 'TRANSCRIPT_UNAVAILABLE',
       error: 'Could not obtain a transcript for this video.',
     });
-  } catch {
-    await deps.store.recordUsageStats(uid, dateKey, { failedRequests: 1 });
+  } catch (err) {
+    const errObj = err instanceof Error ? err : new Error(String(err));
+    const exceptionKind = classifyNetworkError(err);
+    stage('supadata_request', 'end', {
+      fetchCompleted: false,
+      exceptionKind,
+      errorName: errObj.name,
+      errorMessage: truncateSafe(errObj.message),
+    });
+    await deps.store.recordUsageStats(uid, dateKey, { failedRequests: 1 }).catch(() => {});
     res.status(502).json({
       errorCode: 'PROVIDER_UNAVAILABLE',
       error: 'Failed to reach the transcript provider.',
