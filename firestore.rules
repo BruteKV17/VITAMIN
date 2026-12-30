@@ -1,0 +1,77 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Private user profiles: only the owning user can read or write.
+    match /users/{userId} {
+      allow read, write: if isOwner(userId);
+
+      // Private per-user enrollments (schedule, progress, completed topics).
+      match /enrollments/{enrollmentId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // Shared course definitions: creator owns modifications; public courses are explicitly readable.
+    match /courses/{courseId} {
+      allow read: if isSignedIn() && (
+        resource.data.visibility == 'public' ||
+        resource.data.createdBy == request.auth.uid
+      );
+
+      allow create: if isSignedIn()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.videoId is string
+        && request.resource.data.title is string
+        && request.resource.data.visibility in ['private', 'public'];
+
+      allow update: if isSignedIn()
+        && resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdBy == resource.data.createdBy;
+
+      allow delete: if isSignedIn()
+        && resource.data.createdBy == request.auth.uid;
+    }
+
+    // Persistent processing job status: strictly private to owning user.
+    match /processingJobs/{jobId} {
+      allow read: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid;
+      allow delete: if isSignedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // Server-only collections (Admin SDK in Cloud Functions only).
+    // Clients cannot read or spoof cached transcripts, usage quotas, or Supadata jobs.
+    match /transcriptCache/{cacheId} {
+      allow read, write: if false;
+    }
+
+    match /usage/{usageId} {
+      allow read, write: if false;
+    }
+
+    match /supadataJobs/{jobId} {
+      allow read, write: if false;
+    }
+
+    match /supadataLocks/{cacheKey} {
+      allow read, write: if false;
+    }
+
+    // Default: deny all other access until explicitly configured.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
