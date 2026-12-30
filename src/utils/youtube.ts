@@ -96,6 +96,14 @@ export const parseYouTubeUrl = (rawInput: string): YouTubeUrlValidationResult =>
 
 import type { YouTubeVideoMetadata } from '@/types/course';
 
+export const getYouTubeThumbnailUrl = (
+  videoId: string,
+  quality: 'maxresdefault' | 'sddefault' | 'hqdefault' | 'mqdefault' = 'hqdefault',
+): string => {
+  if (!videoId || !VIDEO_ID_REGEX.test(videoId)) return '';
+  return `https://img.youtube.com/vi/${videoId}/${quality}.jpg`;
+};
+
 export const formatTimestamp = (totalSeconds?: number): string => {
   if (totalSeconds === undefined || totalSeconds === null || !Number.isFinite(totalSeconds) || totalSeconds < 0) {
     return '';

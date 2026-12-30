@@ -299,6 +299,7 @@ export const CourseCreatePage: React.FC = () => {
         uid: user.uid,
         sourceUrl: parsedUrl.canonicalUrl,
         videoId: parsedUrl.videoId,
+        ...(fetchedMeta?.thumbnailUrl ? { thumbnailUrl: fetchedMeta.thumbnailUrl } : {}),
         analysis,
         transcriptSource: transcript.source,
         schedule,

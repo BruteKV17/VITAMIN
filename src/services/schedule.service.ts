@@ -41,16 +41,22 @@ export const formatStudyDuration = (totalMinutes: number): string => {
  */
 const buildSessionUnits = (ordered: CourseTopic[], dailyBudget: number): ScheduleSessionItem[] => {
   const units: ScheduleSessionItem[] = [];
+  let minutesSinceAssessment = 0;
 
   ordered.forEach((topic, idx) => {
     const videoMinutes = Math.max(1, Math.round(topic.estimatedDurationMinutes));
     const practiceMinutes = Math.max(
-      3,
+      2,
       Math.round(videoMinutes * DIFFICULTY_PRACTICE_RATIO[topic.difficulty]),
     );
-    const revisionMinutes = idx > 0 ? REVISION_MINUTES_BASE : 0;
-    const includesAssessment = (idx + 1) % 2 === 0 || idx === ordered.length - 1;
+    const revisionMinutes = idx > 0 && videoMinutes >= 5 ? REVISION_MINUTES_BASE : 0;
+    minutesSinceAssessment += videoMinutes;
+    const includesAssessment =
+      minutesSinceAssessment >= 25 || idx === ordered.length - 1;
     const assessmentMinutes = includesAssessment ? ASSESSMENT_MINUTES_PER_UNIT : 0;
+    if (includesAssessment) {
+      minutesSinceAssessment = 0;
+    }
     const totalMinutes = videoMinutes + practiceMinutes + revisionMinutes + assessmentMinutes;
 
     const shouldSplitAtSubtopics =

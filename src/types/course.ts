@@ -144,6 +144,7 @@ export interface CourseDocument {
   title: string;
   description: string;
   instructorName?: string;
+  thumbnailUrl?: string;
   sourceUrl: string;
   videoId: string;
   durationSeconds?: number;
@@ -152,6 +153,7 @@ export interface CourseDocument {
   analysisSource: AnalysisSourceType;
   processingStatus: 'processing' | 'ready' | 'failed';
   visibility: CourseVisibility;
+  isDeleted?: boolean;
   createdBy: string;
   createdAt: string | null;
   updatedAt: string | null;

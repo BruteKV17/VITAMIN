@@ -7,9 +7,9 @@ import {
   Plus,
   ArrowRight,
   Clock,
-  Play,
   AlertCircle,
 } from 'lucide-react';
+import { CourseThumbnail } from '@/components/course/CourseThumbnail';
 import { Button } from '@/components/common/Button';
 import { Badge } from '@/components/common/Badge';
 import { ProgressBar } from '@/components/common/ProgressBar';
@@ -186,33 +186,37 @@ export const DashboardPage: React.FC = () => {
                 <Link
                   key={course.id}
                   to={`/courses/${course.id}`}
-                  className="card-hover block p-5"
+                  className="card-hover flex flex-col sm:flex-row sm:items-center gap-4 p-4"
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3.5">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-highlighter-yellow text-ink-black">
-                        <Play className="h-4 w-4 ml-0.5" strokeWidth={1.75} />
-                      </div>
+                  <div className="w-full sm:w-40 shrink-0">
+                    <CourseThumbnail
+                      videoId={course.videoId}
+                      title={course.title}
+                      thumbnailUrl={course.thumbnailUrl}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <h3 className="text-[16px] font-medium text-ink-black truncate">
                           {course.title}
                         </h3>
                         <p className="text-[13px] text-ink-black-3">
-                          {completed}/{totalTopics} topics completed
+                          {completed}/{totalTopics} segments completed
                           {enrollment?.schedule
                             ? ` · ${enrollment.schedule.totalStudyDays} day plan`
                             : ''}
                         </p>
                       </div>
+                      <Badge
+                        variant={enrollment?.status === 'completed' ? 'success' : 'default'}
+                        className="shrink-0"
+                      >
+                        {enrollment?.status === 'completed' ? 'Completed' : 'In progress'}
+                      </Badge>
                     </div>
-                    <Badge
-                      variant={enrollment?.status === 'completed' ? 'success' : 'default'}
-                      className="self-start sm:self-auto"
-                    >
-                      {enrollment?.status === 'completed' ? 'Completed' : 'In progress'}
-                    </Badge>
+                    <ProgressBar value={pct} label="Course progress" showLabel size="sm" />
                   </div>
-                  <ProgressBar value={pct} label="Course progress" showLabel />
                 </Link>
               );
             })}

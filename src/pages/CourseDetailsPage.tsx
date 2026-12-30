@@ -1,6 +1,8 @@
 import * as React from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, BookOpen, AlertCircle, Plus } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, ExternalLink, BookOpen, AlertCircle, Plus, Trash2, Sparkles } from 'lucide-react';
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog';
+import { analyzeCourseTranscript, needsResegmentation } from '@/services/analysis.service';
 import { Button } from '@/components/common/Button';
 import { Badge } from '@/components/common/Badge';
 import { ProgressBar } from '@/components/common/ProgressBar';
@@ -11,8 +13,10 @@ import { YouTubePlayer, type YouTubePlayerHandle } from '@/components/course/You
 import { ChapterSidebar } from '@/components/course/ChapterSidebar';
 import { LearningTabs } from '@/components/course/LearningTabs';
 import {
+  deleteCourseAndData,
   getCourseById,
   getEnrollmentForCourse,
+  regenerateCourseStructure,
   toggleTopicCompletion,
   updateEnrollmentSchedule,
 } from '@/services/course.service';
@@ -50,6 +54,7 @@ const findActiveTopicByTime = (topics: CourseTopic[], currentTime: number): Cour
 
 export const CourseDetailsPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const playerRef = React.useRef<YouTubePlayerHandle>(null);
 
@@ -58,6 +63,10 @@ export const CourseDetailsPage: React.FC = () => {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [updatingTopicId, setUpdatingTopicId] = React.useState<string | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const [regenerating, setRegenerating] = React.useState(false);
+  const [regenMessage, setRegenMessage] = React.useState<string | null>(null);
 
   // Playback & active topic state (does not recreate the YouTube player)
   const [currentTime, setCurrentTime] = React.useState(0);
@@ -172,6 +181,83 @@ export const CourseDetailsPage: React.FC = () => {
     },
     [user, course, enrollment],
   );
+
+  const handleDeleteCourse = async () => {
+    if (!user || !course || deleting) return;
+    setDeleting(true);
+    try {
+      await deleteCourseAndData({ uid: user.uid, courseId: course.id });
+      navigate('/courses', { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete course.');
+      setShowDeleteConfirm(false);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleRegenerateCourse = async () => {
+    if (!user || !course || regenerating) return;
+    setRegenerating(true);
+    setRegenMessage(null);
+    setError(null);
+    try {
+      const idToken = await user.getIdToken().catch(() => null);
+      const transcript = await retrieveTranscript({
+        videoId: course.videoId,
+        canonicalUrl: course.sourceUrl,
+        idToken,
+      });
+      if (!transcript.available) {
+        setRegenMessage(
+          'Could not retrieve the original transcript automatically to optimize this course.',
+        );
+        return;
+      }
+
+      const analysis = await analyzeCourseTranscript({
+        videoId: course.videoId,
+        sourceUrl: course.sourceUrl,
+        transcript,
+        titleHint: course.title,
+        descriptionHint: course.description,
+        instructorHint: course.instructorName,
+        idToken,
+      });
+
+      const prevPrefs = enrollment?.schedule?.preferences;
+      const newSchedule = generateStudySchedule(analysis.topics, {
+        dailyStudyMinutes: prevPrefs?.dailyStudyMinutes ?? 60,
+        studyDaysPerWeek: prevPrefs?.studyDaysPerWeek ?? 5,
+        studyDays: prevPrefs?.studyDays?.length
+          ? prevPrefs.studyDays
+          : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+        schedulingPreference: prevPrefs?.schedulingPreference ?? 'fixed',
+      });
+
+      const result = await regenerateCourseStructure({
+        uid: user.uid,
+        courseId: course.id,
+        analysis,
+        schedule: newSchedule,
+        preservedCompletedTopicIds: enrollment?.completedTopicIds ?? [],
+      });
+
+      setCourse(result.course);
+      setEnrollment(result.enrollment);
+      setSelectedTopicId(result.course.topics[0]?.id ?? null);
+      setTranscriptSegments(transcript.segments);
+      setRegenMessage(
+        `Optimized into ${result.course.topics.length} lecture-sized segments across ${result.enrollment.schedule.totalStudyDays} day(s).`,
+      );
+    } catch (err) {
+      setRegenMessage(
+        err instanceof Error ? err.message : 'Failed to regenerate course segments.',
+      );
+    } finally {
+      setRegenerating(false);
+    }
+  };
 
   const handleRequestTranscript = React.useCallback(async () => {
     if (!course || !user || transcriptLoading) return;
@@ -314,14 +400,65 @@ export const CourseDetailsPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="w-full sm:w-48 shrink-0">
-          <ProgressBar
-            value={progressPct}
-            label={`${completedIds.length}/${totalTopics} completed`}
-            size="sm"
-          />
+        <div className="flex items-center gap-3 w-full sm:w-auto shrink-0">
+          <div className="flex-1 sm:w-48">
+            <ProgressBar
+              value={progressPct}
+              label={`${completedIds.length}/${totalTopics} completed`}
+              size="sm"
+            />
+          </div>
+          {user && course.createdBy === user.uid && (
+            <button
+              type="button"
+              onClick={() => setShowDeleteConfirm(true)}
+              aria-label="Delete course"
+              title="Delete course"
+              className="rounded-control border border-border bg-paper-white p-2 text-ink-black-3 hover:text-error hover:border-error/30 transition-colors shrink-0"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Legacy micro-segmentation regeneration banner (owner only) */}
+      {user && course.createdBy === user.uid && needsResegmentation(course.topics) && (
+        <div
+          role="status"
+          className="mb-4 card-callout p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 text-[14px]">
+            <Sparkles className="h-4 w-4 text-ink-black-4 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-medium text-ink-black">
+                This course has {course.topics.length} small segments
+              </p>
+              <p className="text-[13px] text-ink-black-3">
+                Optimize it into lecture-sized 5–15 minute chapters and a balanced day-wise schedule.
+              </p>
+            </div>
+          </div>
+          <Button
+            variant="ink"
+            size="sm"
+            isLoading={regenerating}
+            onClick={() => void handleRegenerateCourse()}
+            className="self-start sm:self-auto shrink-0"
+          >
+            Optimize chapters
+          </Button>
+        </div>
+      )}
+
+      {regenMessage && (
+        <div
+          role="status"
+          className="mb-4 rounded-control border border-border bg-paper-white-5 px-4 py-2.5 text-[13px] text-ink-black"
+        >
+          {regenMessage}
+        </div>
+      )}
 
       {/* Video-First Workspace: ~60% Player + ~40% Chapters on Desktop */}
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.55fr)_minmax(310px,1fr)] gap-5 items-start">
@@ -401,6 +538,19 @@ export const CourseDetailsPage: React.FC = () => {
           />
         </div>
       </div>
+
+      <ConfirmationDialog
+        isOpen={showDeleteConfirm}
+        title="Delete course?"
+        description={`This will permanently remove "${course.title}" and your private schedule and progress. This cannot be undone.`}
+        confirmLabel={deleting ? 'Deleting…' : 'Delete course'}
+        cancelLabel="Cancel"
+        confirmVariant="danger"
+        onConfirm={() => void handleDeleteCourse()}
+        onCancel={() => {
+          if (!deleting) setShowDeleteConfirm(false);
+        }}
+      />
     </PageContainer>
   );
 };
