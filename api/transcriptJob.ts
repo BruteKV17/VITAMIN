@@ -1,7 +1,7 @@
-import { verifyBearerToken } from './_lib/firebaseAdmin';
-import { createFirestoreTranscriptStore } from './_lib/firestoreStore';
-import { applyCors, type ApiRequestLike, type ApiResponseLike } from './_lib/http';
-import { getConfiguredLimits, handleTranscriptJobRequest } from './_lib/supadata';
+import { verifyBearerToken } from './_lib/firebaseAdmin.js';
+import { createFirestoreTranscriptStore } from './_lib/firestoreStore.js';
+import { applyCors, type ApiRequestLike, type ApiResponseLike } from './_lib/http.js';
+import { getConfiguredLimits, handleTranscriptJobRequest } from './_lib/supadata.js';
 
 export default async function handler(req: ApiRequestLike, res: ApiResponseLike): Promise<void> {
   if (applyCors(req, res)) return;

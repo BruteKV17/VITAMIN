@@ -1,5 +1,5 @@
-import type { ApiRequestLike, ApiResponseLike } from './http';
-import { getHeader, getQueryParam } from './http';
+import type { ApiRequestLike, ApiResponseLike } from './http.js';
+import { getHeader, getQueryParam } from './http.js';
 
 export const SUPADATA_BASE_URL = 'https://api.supadata.ai/v1';
 export const VIDEO_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;

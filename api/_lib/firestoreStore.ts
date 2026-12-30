@@ -1,5 +1,5 @@
 import * as admin from 'firebase-admin';
-import { getAdminDb } from './firebaseAdmin';
+import { getAdminDb } from './firebaseAdmin.js';
 import type {
   CachedTranscript,
   LockAcquisitionResult,
@@ -8,8 +8,8 @@ import type {
   TranscriptLimits,
   TranscriptStore,
   UsageDelta,
-} from './supadata';
-import { LOCK_TTL_MS } from './supadata';
+} from './supadata.js';
+import { LOCK_TTL_MS } from './supadata.js';
 
 /**
  * Firestore Admin implementation of TranscriptStore.
