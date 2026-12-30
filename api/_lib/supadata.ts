@@ -118,6 +118,17 @@ export interface TranscriptStore {
   ) => Promise<void>;
 }
 
+export type DiagnosticStage =
+  | 'request_init'
+  | 'request_validation'
+  | 'firebase_admin_init'
+  | 'firebase_id_token_verification'
+  | 'firestore_cache_check'
+  | 'duplicate_job_lock'
+  | 'firestore_quota_reservation'
+  | 'supadata_request'
+  | 'response_construction';
+
 export interface SupadataHandlerDeps {
   verifyBearerToken: (authHeader?: string) => Promise<string | null>;
   getApiKey: () => string | undefined;
@@ -125,6 +136,7 @@ export interface SupadataHandlerDeps {
   store: TranscriptStore;
   fetchImpl: typeof fetch;
   now?: () => Date;
+  onStage?: (stage: DiagnosticStage, phase: 'start' | 'end', meta?: Record<string, unknown>) => void;
 }
 
 interface SupadataChunk {
@@ -208,12 +220,20 @@ export const handleTranscriptRequest = async (
   req: ApiRequestLike,
   res: ApiResponseLike,
 ): Promise<void> => {
+  const stage = (name: DiagnosticStage, phase: 'start' | 'end', meta?: Record<string, unknown>) => {
+    deps.onStage?.(name, phase, meta);
+  };
+
+  stage('request_validation', 'start');
   if (req.method !== 'GET') {
+    stage('request_validation', 'end', { method: req.method, rejected: true });
     res.status(405).json({ errorCode: 'METHOD_NOT_ALLOWED', error: 'Only GET is supported.' });
     return;
   }
 
+  stage('firebase_id_token_verification', 'start');
   const uid = await deps.verifyBearerToken(getHeader(req, 'authorization'));
+  stage('firebase_id_token_verification', 'end', { authenticated: Boolean(uid) });
   if (!uid) {
     res.status(401).json({ errorCode: 'UNAUTHORIZED', error: 'Valid Firebase ID token required.' });
     return;
@@ -221,12 +241,14 @@ export const handleTranscriptRequest = async (
 
   const videoId = getQueryParam(req, 'videoId');
   if (!VIDEO_ID_REGEX.test(videoId)) {
+    stage('request_validation', 'end', { rejected: 'INVALID_VIDEO_ID' });
     res.status(400).json({ errorCode: 'INVALID_VIDEO_ID', error: 'Invalid 11-character YouTube video ID.' });
     return;
   }
 
   const rawLang = getQueryParam(req, 'lang');
   if (rawLang && !LANG_REGEX.test(rawLang)) {
+    stage('request_validation', 'end', { rejected: 'INVALID_LANGUAGE' });
     res.status(400).json({ errorCode: 'INVALID_LANGUAGE', error: 'Invalid language code.' });
     return;
   }
@@ -236,18 +258,21 @@ export const handleTranscriptRequest = async (
   const rawDuration = getQueryParam(req, 'durationSeconds');
   const durationHint = rawDuration ? Number(rawDuration) : 0;
   if (rawDuration && (!Number.isFinite(durationHint) || durationHint < 0 || durationHint > 86_400)) {
+    stage('request_validation', 'end', { rejected: 'INVALID_DURATION' });
     res.status(400).json({ errorCode: 'INVALID_DURATION', error: 'Invalid duration hint.' });
     return;
   }
 
   const apiKey = deps.getApiKey()?.trim();
   if (!apiKey) {
+    stage('request_validation', 'end', { rejected: 'PROVIDER_NOT_CONFIGURED' });
     res.status(503).json({
       errorCode: 'PROVIDER_NOT_CONFIGURED',
       error: 'Automatic caption service is not yet configured on the server.',
     });
     return;
   }
+  stage('request_validation', 'end', { videoId, lang, allowGenerate });
 
   const now = (deps.now ?? (() => new Date()))();
   const dateKey = getDateKey(now);
@@ -256,8 +281,11 @@ export const handleTranscriptRequest = async (
   const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
   // 1. Check Firestore cache first to avoid duplicate provider billing.
+  stage('firestore_cache_check', 'start', { cacheKey });
   const cached = await deps.store.getCachedTranscript(cacheKey);
+  stage('firestore_cache_check', 'end', { hit: Boolean(cached && cached.segments.length > 0) });
   if (cached && cached.segments.length > 0) {
+    stage('response_construction', 'start', { status: 200, cached: true });
     res.status(200).json({
       videoId,
       lang: cached.lang,
@@ -266,13 +294,17 @@ export const handleTranscriptRequest = async (
       mode: cached.mode,
       cached: true,
     });
+    stage('response_construction', 'end', { status: 200, cached: true });
     return;
   }
 
   // 2. Acquire atomic duplicate-request lock for (videoId, lang).
+  stage('duplicate_job_lock', 'start', { cacheKey });
   const lock = await deps.store.acquireInFlightLock(cacheKey, uid, now.getTime());
+  stage('duplicate_job_lock', 'end', { acquired: lock.acquired });
   if (!lock.acquired) {
     if (lock.existingJobId && lock.existingOwnerUid === uid) {
+      stage('response_construction', 'start', { status: 202, deduplicated: true });
       res.status(202).json({
         status: 'processing',
         jobId: lock.existingJobId,
@@ -281,12 +313,15 @@ export const handleTranscriptRequest = async (
         mode: 'native',
         deduplicated: true,
       });
+      stage('response_construction', 'end', { status: 202, deduplicated: true });
       return;
     }
+    stage('response_construction', 'start', { status: 409 });
     res.status(409).json({
       errorCode: 'DUPLICATE_IN_PROGRESS',
       error: 'This video is already being processed. Please wait a moment and retry.',
     });
+    stage('response_construction', 'end', { status: 409 });
     return;
   }
 
@@ -294,7 +329,9 @@ export const handleTranscriptRequest = async (
 
   try {
     // 3. Atomically reserve native quota before calling Supadata.
+    stage('firestore_quota_reservation', 'start', { kind: 'native' });
     const nativeQuota = await deps.store.reserveQuota(uid, dateKey, 'native', 1, limits);
+    stage('firestore_quota_reservation', 'end', { kind: 'native', allowed: nativeQuota.allowed });
     if (!nativeQuota.allowed) {
       res.status(429).json({
         errorCode: 'USAGE_LIMIT_REACHED',
@@ -304,6 +341,7 @@ export const handleTranscriptRequest = async (
     }
 
     // Stage 1: Native captions first (minimizes AI transcription costs).
+    stage('supadata_request', 'start', { mode: 'native', videoId });
     const nativeResp = await callSupadataTranscript({
       fetchImpl: deps.fetchImpl,
       apiKey,
@@ -311,6 +349,7 @@ export const handleTranscriptRequest = async (
       mode: 'native',
       lang: rawLang || undefined,
     });
+    stage('supadata_request', 'end', { mode: 'native', status: nativeResp.status });
 
     if (nativeResp.status === 401) {
       await deps.store.recordUsageStats(uid, dateKey, { failedRequests: 1 });

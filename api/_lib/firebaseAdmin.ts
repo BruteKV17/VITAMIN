@@ -1,8 +1,8 @@
-import * as admin from 'firebase-admin';
+import admin from 'firebase-admin';
 
 let initialized = false;
 
-const initFirebaseAdmin = (): admin.app.App => {
+export const initFirebaseAdmin = (): admin.app.App => {
   if (initialized && admin.apps.length > 0) {
     return admin.app();
   }
