@@ -50,9 +50,8 @@ export const SignupPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-background flex flex-col">
       <header className="px-4 sm:px-8 h-16 flex items-center justify-between">
-        <Link to="/" className="flex items-center gap-2.5">
+        <Link to="/" className="flex items-center">
           <BrandMark />
-          <span className="text-[18px] font-medium tracking-[-0.02em] text-ink-black">Vitamin</span>
         </Link>
         <Link
           to="/login"

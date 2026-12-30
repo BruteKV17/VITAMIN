@@ -30,16 +30,19 @@ const navItems: NavItem[] = [
   { label: 'Settings', href: '/settings', icon: Settings },
 ];
 
-export const BrandMark: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => (
-  <span
+export const BrandMark: React.FC<{ size?: 'sm' | 'md'; className?: string }> = ({
+  size = 'md',
+  className,
+}) => (
+  <img
+    src="/vitamin-logo.jpg"
+    alt="Vitamin"
     className={cn(
-      'inline-flex items-center justify-center rounded-[10px] bg-ink-black text-highlighter-yellow font-medium select-none shrink-0',
-      size === 'sm' ? 'h-7 w-7 text-[14px]' : 'h-8 w-8 text-[15px]',
+      'w-auto object-contain select-none shrink-0 mix-blend-multiply',
+      size === 'sm' ? 'h-5' : 'h-6',
+      className,
     )}
-    aria-hidden="true"
-  >
-    V
-  </span>
+  />
 );
 
 const getInitials = (name?: string | null, email?: string | null): string => {
@@ -106,11 +109,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       >
         {/* Brand header */}
         <div className="flex h-16 items-center justify-between px-5 border-b border-border shrink-0">
-          <Link to="/dashboard" className="flex items-center gap-2.5">
+          <Link to="/dashboard" className="flex items-center">
             <BrandMark />
-            <span className="text-[18px] font-medium tracking-[-0.02em] text-ink-black">
-              Vitamin
-            </span>
           </Link>
           <button
             type="button"
@@ -208,9 +208,8 @@ interface MobileTopBarProps {
 export const MobileTopBar: React.FC<MobileTopBarProps> = ({ onOpenSidebar }) => {
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center justify-between bg-paper-white border-b border-border px-4 lg:hidden">
-      <Link to="/dashboard" className="flex items-center gap-2">
+      <Link to="/dashboard" className="flex items-center">
         <BrandMark size="sm" />
-        <span className="text-[17px] font-medium tracking-[-0.02em] text-ink-black">Vitamin</span>
       </Link>
       <div className="flex items-center gap-2">
         <Link

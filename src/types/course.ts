@@ -115,12 +115,16 @@ export interface ScheduleSessionItem {
   assessmentMinutes: number;
   totalMinutes: number;
   difficulty: TopicDifficulty;
+  subtopics?: string[];
+  partIndex?: number;
+  partCount?: number;
 }
 
 export interface ScheduleDay {
   dayNumber: number;
   dayLabel: string; // e.g. 'Mon', or 'Flexible'
   sessions: ScheduleSessionItem[];
+  segmentCount?: number;
   totalMinutes: number;
   includesAssessment: boolean;
   exceedsDailyBudget: boolean;

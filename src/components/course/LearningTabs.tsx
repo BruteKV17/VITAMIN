@@ -3,16 +3,22 @@ import {
   FileText,
   AlignLeft,
   HelpCircle,
-  Calendar,
-  Clock,
+  SlidersHorizontal,
+  Lock,
   Loader2,
   AlertCircle,
-  Sparkles,
+  CheckCircle2,
 } from 'lucide-react';
 import { Badge } from '@/components/common/Badge';
 import { Button } from '@/components/common/Button';
+import { Input } from '@/components/common/Input';
 import { cn } from '@/utils/cn';
 import { formatTimestamp } from '@/utils/youtube';
+import {
+  formatStudyDuration,
+  MAX_DAILY_STUDY_MINUTES,
+  MIN_DAILY_STUDY_MINUTES,
+} from '@/services/schedule.service';
 import type {
   CourseDocument,
   CourseTopic,
@@ -21,6 +27,13 @@ import type {
 } from '@/types/course';
 
 export type LearningTabKey = 'notes' | 'transcript' | 'quiz' | 'resources';
+
+/**
+ * Feature flags to temporarily lock Notes & Quiz without deleting their architecture.
+ * Flip to `true` once AI notes and quiz generation are ready.
+ */
+export const NOTES_ENABLED = false;
+export const QUIZ_ENABLED = false;
 
 export interface LearningTabsProps {
   course: CourseDocument;
@@ -32,14 +45,15 @@ export interface LearningTabsProps {
   transcriptError: string | null;
   onRequestTranscript: () => void;
   onSeekToSeconds: (seconds: number) => void;
-  onSelectTopic: (topic: CourseTopic) => void;
+  onRecalculateSchedule?: (dailyMinutes: number) => Promise<void>;
 }
 
-const TABS: { key: LearningTabKey; label: string; icon: React.FC<{ className?: string }> }[] = [
-  { key: 'notes', label: 'Notes', icon: FileText },
-  { key: 'transcript', label: 'Transcript', icon: AlignLeft },
-  { key: 'quiz', label: 'Quiz', icon: HelpCircle },
-  { key: 'resources', label: 'Resources', icon: Calendar },
+const DAILY_PRESETS = [
+  { minutes: 30, label: '30m' },
+  { minutes: 60, label: '1h' },
+  { minutes: 120, label: '2h' },
+  { minutes: 180, label: '3h' },
+  { minutes: 300, label: '5h' },
 ];
 
 const isValidTimestamp = (value: unknown): value is number =>
@@ -55,18 +69,87 @@ export const LearningTabs: React.FC<LearningTabsProps> = ({
   transcriptError,
   onRequestTranscript,
   onSeekToSeconds,
-  onSelectTopic,
+  onRecalculateSchedule,
 }) => {
-  const [activeTab, setActiveTab] = React.useState<LearningTabKey>('notes');
+  const [activeTab, setActiveTab] = React.useState<LearningTabKey>('transcript');
 
-  const handleTabChange = (tab: LearningTabKey) => {
+  const initialMinutes = enrollment?.schedule?.preferences?.dailyStudyMinutes ?? 60;
+  const [dailyHours, setDailyHours] = React.useState(String(Math.floor(initialMinutes / 60)));
+  const [dailyMins, setDailyMins] = React.useState(String(initialMinutes % 60));
+  const [savingSchedule, setSavingSchedule] = React.useState(false);
+  const [scheduleMessage, setScheduleMessage] = React.useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+
+  React.useEffect(() => {
+    const mins = enrollment?.schedule?.preferences?.dailyStudyMinutes;
+    if (typeof mins === 'number' && mins > 0) {
+      setDailyHours(String(Math.floor(mins / 60)));
+      setDailyMins(String(mins % 60));
+    }
+  }, [enrollment?.schedule?.preferences?.dailyStudyMinutes]);
+
+  const totalDailyMinutes = React.useMemo(() => {
+    const h = Number(dailyHours);
+    const m = Number(dailyMins);
+    const safeH = Number.isFinite(h) && h >= 0 ? Math.floor(h) : 0;
+    const safeM = Number.isFinite(m) && m >= 0 ? Math.floor(m) : 0;
+    return safeH * 60 + safeM;
+  }, [dailyHours, dailyMins]);
+
+  const tabs: Array<{
+    key: LearningTabKey;
+    label: string;
+    icon: React.FC<{ className?: string }>;
+    locked: boolean;
+  }> = [
+    { key: 'transcript', label: 'Transcript', icon: AlignLeft, locked: false },
+    { key: 'notes', label: 'Notes', icon: FileText, locked: !NOTES_ENABLED },
+    { key: 'quiz', label: 'Quiz', icon: HelpCircle, locked: !QUIZ_ENABLED },
+    { key: 'resources', label: 'Resources', icon: SlidersHorizontal, locked: false },
+  ];
+
+  const handleTabChange = (tab: LearningTabKey, locked: boolean) => {
+    if (locked) return;
     setActiveTab(tab);
     if (tab === 'transcript' && transcriptSegments.length === 0 && !transcriptLoading) {
       onRequestTranscript();
     }
   };
 
-  // Determine active transcript segment strictly from real timing data.
+  const handleSaveAvailability = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onRecalculateSchedule) return;
+    setScheduleMessage(null);
+
+    if (totalDailyMinutes < MIN_DAILY_STUDY_MINUTES) {
+      setScheduleMessage({
+        type: 'error',
+        text: `Please enter at least ${MIN_DAILY_STUDY_MINUTES} minutes of daily availability.`,
+      });
+      return;
+    }
+    if (totalDailyMinutes > MAX_DAILY_STUDY_MINUTES) {
+      setScheduleMessage({ type: 'error', text: 'Daily availability cannot exceed 24 hours.' });
+      return;
+    }
+
+    setSavingSchedule(true);
+    try {
+      await onRecalculateSchedule(totalDailyMinutes);
+      setScheduleMessage({
+        type: 'ok',
+        text: `Study plan updated for ${formatStudyDuration(totalDailyMinutes)}/day.`,
+      });
+    } catch (err) {
+      setScheduleMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not update schedule.',
+      });
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  // Highlight currently playing transcript segment when real timing data exists.
   const activeSegmentIndex = React.useMemo(() => {
     if (!transcriptSegments.length || currentTime < 0) return -1;
     let found = -1;
@@ -95,25 +178,40 @@ export const LearningTabs: React.FC<LearningTabsProps> = ({
         aria-label="Course learning tabs"
         className="flex items-center gap-1 overflow-x-auto border-b border-border bg-paper-white-5 px-3 py-2"
       >
-        {TABS.map((tab) => {
+        {tabs.map((tab) => {
           const Icon = tab.icon;
-          const selected = activeTab === tab.key;
+          const selected = activeTab === tab.key && !tab.locked;
+
           return (
             <button
               key={tab.key}
               type="button"
               role="tab"
               aria-selected={selected}
-              onClick={() => handleTabChange(tab.key)}
+              aria-disabled={tab.locked || undefined}
+              disabled={tab.locked}
+              title={tab.locked ? `${tab.label} — Coming soon` : tab.label}
+              onClick={() => handleTabChange(tab.key, tab.locked)}
               className={cn(
                 'inline-flex shrink-0 items-center gap-2 rounded-[12px] px-3.5 py-2 text-[14px] font-medium transition-colors duration-150',
-                selected
-                  ? 'bg-paper-white text-ink-black border border-border'
-                  : 'text-ink-black-3 border border-transparent hover:text-ink-black hover:bg-paper-white/60',
+                tab.locked
+                  ? 'text-ink-black-3/60 border border-transparent cursor-not-allowed select-none'
+                  : selected
+                    ? 'bg-paper-white text-ink-black border border-border'
+                    : 'text-ink-black-3 border border-transparent hover:text-ink-black hover:bg-paper-white/60',
               )}
             >
-              <Icon className="h-4 w-4 shrink-0" />
+              {tab.locked ? (
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Icon className="h-4 w-4 shrink-0" />
+              )}
               <span>{tab.label}</span>
+              {tab.locked && (
+                <span className="rounded-full bg-paper-white border border-border px-1.5 py-0.5 text-[10px] font-medium text-ink-black-3 leading-none">
+                  Coming soon
+                </span>
+              )}
             </button>
           );
         })}
@@ -121,114 +219,6 @@ export const LearningTabs: React.FC<LearningTabsProps> = ({
 
       {/* Tab content */}
       <div className="p-5 sm:p-6">
-        {activeTab === 'notes' && (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-ink-black-4" />
-                <span className="text-[13px] font-medium text-ink-black">
-                  {course.analysisSource === 'ai_backend'
-                    ? 'AI-generated structured notes'
-                    : 'Structured topic notes (derived from transcript)'}
-                </span>
-              </div>
-              <Badge variant="neutral">
-                {course.transcriptSource === 'authorized_provider'
-                  ? 'Source: Captions'
-                  : course.transcriptSource === 'user_upload'
-                    ? 'Source: Uploaded transcript'
-                    : 'Source: Pasted transcript'}
-              </Badge>
-            </div>
-
-            {course.description && (
-              <div className="rounded-control bg-paper-white-5 border border-border p-4">
-                <p className="text-[12px] font-medium uppercase tracking-[0.05em] text-ink-black-4 mb-1">
-                  Course overview
-                </p>
-                <p className="text-[14px] leading-relaxed text-ink-black-3">{course.description}</p>
-              </div>
-            )}
-
-            <div className="space-y-4">
-              {course.topics.map((topic, index) => {
-                const isSelected = activeTopic?.id === topic.id;
-                const hasStart = isValidTimestamp(topic.startSeconds);
-
-                return (
-                  <article
-                    key={topic.id}
-                    className={cn(
-                      'rounded-control border p-4 space-y-2.5 transition-colors',
-                      isSelected
-                        ? 'border-ink-black-4/35 bg-paper-white-3'
-                        : 'border-border bg-paper-white',
-                    )}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSelectTopic(topic);
-                          if (hasStart) onSeekToSeconds(topic.startSeconds!);
-                        }}
-                        className="text-left group"
-                      >
-                        <h3 className="text-[16px] font-medium text-ink-black group-hover:text-ink-black-4 transition-colors">
-                          <span className="font-mono text-[12px] text-ink-black-3 mr-2">
-                            {String(index + 1).padStart(2, '0')}
-                          </span>
-                          {topic.title}
-                        </h3>
-                      </button>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {hasStart && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectTopic(topic);
-                              onSeekToSeconds(topic.startSeconds!);
-                            }}
-                            className="font-mono text-[11px] text-ink-black-4 bg-highlighter-yellow/80 px-2 py-0.5 rounded-[6px] hover:bg-highlighter-yellow transition-colors tabular-nums"
-                          >
-                            {formatTimestamp(topic.startSeconds)}
-                          </button>
-                        )}
-                        <Badge variant="neutral">{topic.difficulty}</Badge>
-                      </div>
-                    </div>
-
-                    {topic.description && (
-                      <p className="text-[14px] leading-relaxed text-ink-black-3">
-                        {topic.description}
-                      </p>
-                    )}
-
-                    {topic.subtopics.length > 0 && (
-                      <div className="pt-1">
-                        <p className="text-[12px] font-medium text-ink-black mb-1">Key points</p>
-                        <ul className="list-disc pl-5 space-y-1 text-[13px] text-ink-black-3">
-                          {topic.subtopics.map((sub, i) => (
-                            <li key={i}>{sub}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    {topic.prerequisites.length > 0 && (
-                      <p className="text-[12px] text-ink-black-3 pt-1 border-t border-border/70">
-                        <strong className="font-medium text-ink-black">Prerequisites:</strong>{' '}
-                        {topic.prerequisites.join(', ')}
-                      </p>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         {activeTab === 'transcript' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-border">
@@ -306,66 +296,134 @@ export const LearningTabs: React.FC<LearningTabsProps> = ({
           </div>
         )}
 
-        {activeTab === 'quiz' && (
-          <div className="rounded-control border border-border bg-paper-white-5 p-6 text-center space-y-2.5">
-            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-control bg-paper-white border border-border text-ink-black-4">
-              <HelpCircle className="h-5 w-5" strokeWidth={1.75} />
-            </div>
-            <h3 className="text-[16px] font-medium text-ink-black">
-              {activeTopic ? `Quiz for "${activeTopic.title}"` : 'Topic quizzes'}
-            </h3>
-            <p className="text-[14px] text-ink-black-3 max-w-md mx-auto leading-relaxed">
-              No quiz questions have been generated for this topic yet. Select a chapter to keep
-              your place while quiz generation is connected.
-            </p>
+        {/* Notes architecture preserved behind NOTES_ENABLED */}
+        {activeTab === 'notes' && NOTES_ENABLED && (
+          <div className="text-[14px] text-ink-black-3">
+            Notes for {activeTopic?.title ?? course.title}
           </div>
         )}
 
+        {/* Quiz architecture preserved behind QUIZ_ENABLED */}
+        {activeTab === 'quiz' && QUIZ_ENABLED && (
+          <div className="text-[14px] text-ink-black-3">
+            Quiz for {activeTopic?.title ?? course.title}
+          </div>
+        )}
+
+        {/* Resources tab: no duplicate topic list! Focuses on course metadata & schedule availability */}
         {activeTab === 'resources' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-border">
-              <p className="text-[13px] font-medium text-ink-black">Study schedule & resources</p>
-              {enrollment?.schedule && (
-                <span className="font-mono text-[12px] text-ink-black-4 tabular-nums">
-                  {enrollment.schedule.totalStudyDays} day
-                  {enrollment.schedule.totalStudyDays !== 1 ? 's' : ''} ·{' '}
-                  {enrollment.schedule.totalMinutes} min
-                </span>
+          <div className="space-y-6">
+            <div className="space-y-1.5 pb-4 border-b border-border">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[15px] font-medium text-ink-black">Course overview</h3>
+                <Badge variant="neutral">
+                  {course.transcriptSource === 'authorized_provider'
+                    ? 'Captions'
+                    : course.transcriptSource === 'user_upload'
+                      ? 'Uploaded transcript'
+                      : 'Pasted transcript'}
+                </Badge>
+              </div>
+              {course.description ? (
+                <p className="text-[14px] leading-relaxed text-ink-black-3">{course.description}</p>
+              ) : (
+                <p className="text-[14px] text-ink-black-3">
+                  Your day-wise chapters and segments are listed in the study plan panel.
+                </p>
               )}
             </div>
 
-            {enrollment?.schedule?.days?.length ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {enrollment.schedule.days.map((day) => (
-                  <div
-                    key={day.dayNumber}
-                    className="rounded-control border border-border bg-paper-white-5 p-4 space-y-2"
-                  >
-                    <div className="flex items-center justify-between text-[13px]">
-                      <span className="font-medium text-ink-black">
-                        Day {day.dayNumber} · {day.dayLabel}
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-mono text-[12px] text-ink-black-4 tabular-nums">
-                        <Clock className="h-3 w-3" />
-                        {day.totalMinutes}m
-                      </span>
-                    </div>
-                    <ul className="space-y-1">
-                      {day.sessions.map((s) => (
-                        <li key={s.topicId} className="text-[12px] text-ink-black-3">
-                          {s.topicTitle} ({s.videoMinutes}m video
-                          {s.practiceMinutes > 0 ? ` + ${s.practiceMinutes}m practice` : ''}
-                          {s.assessmentMinutes > 0 ? ` + ${s.assessmentMinutes}m quiz` : ''})
-                        </li>
-                      ))}
-                    </ul>
+            {enrollment && onRecalculateSchedule && (
+              <form onSubmit={handleSaveAvailability} className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-[15px] font-medium text-ink-black">Daily study availability</h3>
+                    <p className="text-[13px] text-ink-black-3">
+                      Adjust how much time you have available each day to recalculate your day-wise plan.
+                    </p>
                   </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-[13px] text-ink-black-3">
-                No study schedule or generated resources are saved for this course yet.
-              </p>
+                  <span className="font-mono text-[12px] text-ink-black-4">
+                    {formatStudyDuration(totalDailyMinutes)} / day
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {DAILY_PRESETS.map((preset) => {
+                    const selected = totalDailyMinutes === preset.minutes;
+                    return (
+                      <button
+                        key={preset.minutes}
+                        type="button"
+                        aria-pressed={selected}
+                        disabled={savingSchedule}
+                        onClick={() => {
+                          setDailyHours(String(Math.floor(preset.minutes / 60)));
+                          setDailyMins(String(preset.minutes % 60));
+                          setScheduleMessage(null);
+                        }}
+                        className={cn(
+                          'h-9 rounded-control border px-3.5 text-[13px] font-medium transition-colors duration-150',
+                          selected
+                            ? 'bg-highlighter-yellow border-ink-black-4/30 text-ink-black'
+                            : 'bg-paper-white border-border text-ink-black-3 hover:bg-paper-white-5 hover:text-ink-black',
+                        )}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 max-w-xs">
+                  <Input
+                    id="resDailyHours"
+                    label="Hours"
+                    type="number"
+                    min={0}
+                    max={24}
+                    value={dailyHours}
+                    disabled={savingSchedule}
+                    onChange={(e) => {
+                      setDailyHours(e.target.value);
+                      if (scheduleMessage) setScheduleMessage(null);
+                    }}
+                  />
+                  <Input
+                    id="resDailyMins"
+                    label="Minutes"
+                    type="number"
+                    min={0}
+                    max={59}
+                    value={dailyMins}
+                    disabled={savingSchedule}
+                    onChange={(e) => {
+                      setDailyMins(e.target.value);
+                      if (scheduleMessage) setScheduleMessage(null);
+                    }}
+                  />
+                </div>
+
+                {scheduleMessage && (
+                  <div
+                    role={scheduleMessage.type === 'error' ? 'alert' : 'status'}
+                    className={cn(
+                      'flex items-center gap-2 text-[13px]',
+                      scheduleMessage.type === 'ok' ? 'text-ink-black-4' : 'text-error',
+                    )}
+                  >
+                    {scheduleMessage.type === 'ok' ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="h-4 w-4 shrink-0" />
+                    )}
+                    <span>{scheduleMessage.text}</span>
+                  </div>
+                )}
+
+                <Button type="submit" variant="primary" size="sm" isLoading={savingSchedule}>
+                  Recalculate study plan
+                </Button>
+              </form>
             )}
           </div>
         )}

@@ -286,3 +286,25 @@ export const toggleTopicCompletion = async (params: {
   const updated = await getDoc(ref);
   return mapEnrollmentDoc(updated.id, updated.data() ?? {});
 };
+
+/**
+ * Updates the student's study schedule inside their private enrollment document
+ * when they change their daily study availability or preferences.
+ */
+export const updateEnrollmentSchedule = async (params: {
+  uid: string;
+  enrollmentId: string;
+  schedule: StudySchedule;
+}): Promise<EnrollmentDocument> => {
+  const database = requireDb();
+  const { uid, enrollmentId, schedule } = params;
+  const ref = doc(database, 'users', uid, 'enrollments', enrollmentId);
+
+  await updateDoc(ref, {
+    schedule,
+    updatedAt: serverTimestamp(),
+  });
+
+  const updated = await getDoc(ref);
+  return mapEnrollmentDoc(updated.id, updated.data() ?? {});
+};

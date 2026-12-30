@@ -28,11 +28,8 @@ export const LandingPage: React.FC = () => {
           aria-label="Landing navigation"
           className="page-container flex h-16 items-center justify-between gap-4"
         >
-          <Link to="/" className="flex items-center gap-2.5 shrink-0">
+          <Link to="/" className="flex items-center shrink-0">
             <BrandMark />
-            <span className="text-[18px] font-medium tracking-[-0.02em] text-ink-black">
-              Vitamin
-            </span>
           </Link>
 
           <div className="flex items-center gap-2 sm:gap-3">
@@ -230,7 +227,6 @@ export const LandingPage: React.FC = () => {
         <div className="page-container py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-[14px] text-ink-black-3">
           <div className="flex items-center gap-2">
             <BrandMark size="sm" />
-            <span className="font-medium text-ink-black">Vitamin</span>
             <span>· Learn daily.</span>
           </div>
           <div className="flex items-center gap-6">

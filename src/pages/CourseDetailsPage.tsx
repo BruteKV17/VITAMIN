@@ -14,7 +14,9 @@ import {
   getCourseById,
   getEnrollmentForCourse,
   toggleTopicCompletion,
+  updateEnrollmentSchedule,
 } from '@/services/course.service';
+import { generateStudySchedule } from '@/services/schedule.service';
 import { retrieveTranscript } from '@/services/transcript.service';
 import { useAuth } from '@/hooks/useAuth';
 import type {
@@ -145,6 +147,31 @@ export const CourseDetailsPage: React.FC = () => {
       setUpdatingTopicId(null);
     }
   };
+
+  const handleRecalculateSchedule = React.useCallback(
+    async (dailyStudyMinutes: number) => {
+      if (!user || !course || !enrollment) return;
+      const prevPrefs = enrollment.schedule?.preferences;
+      const newSchedule = generateStudySchedule(course.topics, {
+        dailyStudyMinutes,
+        studyDaysPerWeek: prevPrefs?.studyDaysPerWeek ?? 5,
+        studyDays: prevPrefs?.studyDays?.length
+          ? prevPrefs.studyDays
+          : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+        schedulingPreference: prevPrefs?.schedulingPreference ?? 'fixed',
+        ...(prevPrefs?.targetCompletionDays
+          ? { targetCompletionDays: prevPrefs.targetCompletionDays }
+          : {}),
+      });
+      const updated = await updateEnrollmentSchedule({
+        uid: user.uid,
+        enrollmentId: enrollment.id,
+        schedule: newSchedule,
+      });
+      setEnrollment(updated);
+    },
+    [user, course, enrollment],
+  );
 
   const handleRequestTranscript = React.useCallback(async () => {
     if (!course || !user || transcriptLoading) return;
@@ -331,6 +358,7 @@ export const CourseDetailsPage: React.FC = () => {
           <div className="lg:hidden">
             <ChapterSidebar
               topics={course.topics}
+              schedule={enrollment?.schedule}
               completedTopicIds={completedIds}
               activeTopicId={activeTopic?.id ?? null}
               transcriptSegments={transcriptSegments}
@@ -353,7 +381,7 @@ export const CourseDetailsPage: React.FC = () => {
             transcriptError={transcriptError}
             onRequestTranscript={() => void handleRequestTranscript()}
             onSeekToSeconds={(seconds) => handleSeekToSeconds(seconds)}
-            onSelectTopic={handleSelectTopic}
+            onRecalculateSchedule={handleRecalculateSchedule}
           />
         </div>
 
@@ -361,6 +389,7 @@ export const CourseDetailsPage: React.FC = () => {
         <div className="hidden lg:block lg:sticky lg:top-20">
           <ChapterSidebar
             topics={course.topics}
+            schedule={enrollment?.schedule}
             completedTopicIds={completedIds}
             activeTopicId={activeTopic?.id ?? null}
             transcriptSegments={transcriptSegments}

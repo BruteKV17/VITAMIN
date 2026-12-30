@@ -22,7 +22,12 @@ import { cn } from '@/utils/cn';
 import { fetchYouTubeVideoMetadata, parseYouTubeUrl } from '@/utils/youtube';
 import { retrieveTranscript } from '@/services/transcript.service';
 import { analyzeCourseTranscript } from '@/services/analysis.service';
-import { generateStudySchedule } from '@/services/schedule.service';
+import {
+  formatStudyDuration,
+  generateStudySchedule,
+  MAX_DAILY_STUDY_MINUTES,
+  MIN_DAILY_STUDY_MINUTES,
+} from '@/services/schedule.service';
 import {
   createProcessingJob,
   findExistingCourseForUser,
@@ -39,11 +44,12 @@ import type {
 
 const ALL_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-const DAILY_OPTIONS = [
-  { value: 20, label: '20 min', sub: 'Light pace' },
-  { value: 30, label: '30 min', sub: 'Recommended' },
-  { value: 45, label: '45 min', sub: 'Focused' },
-  { value: 60, label: '60 min', sub: 'Intensive' },
+const DAILY_PRESETS = [
+  { minutes: 30, label: '30m' },
+  { minutes: 60, label: '1h' },
+  { minutes: 120, label: '2h' },
+  { minutes: 180, label: '3h' },
+  { minutes: 300, label: '5h' },
 ];
 
 const PIPELINE_STEPS: { stage: ProcessingStage; label: string }[] = [
@@ -70,8 +76,18 @@ export const CourseCreatePage: React.FC = () => {
   const [transcriptText, setTranscriptText] = React.useState('');
   const [uploadedFileName, setUploadedFileName] = React.useState<string | null>(null);
 
-  const [dailyMinutes, setDailyMinutes] = React.useState(30);
+  const [dailyHours, setDailyHours] = React.useState('1');
+  const [dailyMins, setDailyMins] = React.useState('0');
+  const [availabilityError, setAvailabilityError] = React.useState<string | null>(null);
   const [targetDays, setTargetDays] = React.useState('');
+
+  const totalDailyMinutes = React.useMemo(() => {
+    const h = Number(dailyHours);
+    const m = Number(dailyMins);
+    const safeH = Number.isFinite(h) && h >= 0 ? Math.floor(h) : 0;
+    const safeM = Number.isFinite(m) && m >= 0 ? Math.floor(m) : 0;
+    return safeH * 60 + safeM;
+  }, [dailyHours, dailyMins]);
   const [studyDays, setStudyDays] = React.useState<string[]>(['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
   const [schedulingPreference, setSchedulingPreference] =
     React.useState<SchedulingPreference>('fixed');
@@ -152,8 +168,18 @@ export const CourseCreatePage: React.FC = () => {
 
     setUrlError(null);
     setTranscriptError(null);
+    setAvailabilityError(null);
     setProcessError(null);
     setExistingCourse(null);
+
+    if (totalDailyMinutes < MIN_DAILY_STUDY_MINUTES) {
+      setAvailabilityError(`Please enter at least ${MIN_DAILY_STUDY_MINUTES} minutes of daily availability.`);
+      return;
+    }
+    if (totalDailyMinutes > MAX_DAILY_STUDY_MINUTES) {
+      setAvailabilityError('Daily availability cannot exceed 24 hours.');
+      return;
+    }
 
     // 1. Validate URL
     setStage('validating_url');
@@ -256,7 +282,7 @@ export const CourseCreatePage: React.FC = () => {
 
       const parsedTargetDays = Number(targetDays);
       const schedule = generateStudySchedule(analysis.topics, {
-        dailyStudyMinutes: dailyMinutes,
+        dailyStudyMinutes: totalDailyMinutes,
         studyDaysPerWeek: Math.max(1, studyDays.length),
         studyDays: studyDays.length > 0 ? studyDays : ALL_DAYS.slice(0, 5),
         schedulingPreference,
@@ -386,31 +412,77 @@ export const CourseCreatePage: React.FC = () => {
           <div className="space-y-4 pt-4 border-t border-border">
             <h2 className="text-[16px] font-medium text-ink-black">Your study pace</h2>
 
-            <div>
-              <span className="label-base">Daily study time</span>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {DAILY_OPTIONS.map((option) => {
-                  const selected = dailyMinutes === option.value;
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="label-base mb-0">Daily study availability</span>
+                <span className="font-mono text-[12px] text-ink-black-4">
+                  {formatStudyDuration(totalDailyMinutes)} / day
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {DAILY_PRESETS.map((preset) => {
+                  const selected = totalDailyMinutes === preset.minutes;
                   return (
                     <button
-                      key={option.value}
+                      key={preset.minutes}
                       type="button"
                       aria-pressed={selected}
                       disabled={isProcessing}
-                      onClick={() => setDailyMinutes(option.value)}
+                      onClick={() => {
+                        setDailyHours(String(Math.floor(preset.minutes / 60)));
+                        setDailyMins(String(preset.minutes % 60));
+                        setAvailabilityError(null);
+                      }}
                       className={cn(
-                        'rounded-control border px-3 py-2.5 text-left transition-colors duration-150',
+                        'h-9 rounded-control border px-3.5 text-[13px] font-medium transition-colors duration-150',
                         selected
                           ? 'bg-highlighter-yellow border-ink-black-4/30 text-ink-black'
                           : 'bg-paper-white border-border text-ink-black-3 hover:bg-paper-white-5 hover:text-ink-black',
                       )}
                     >
-                      <p className="text-[14px] font-medium text-ink-black">{option.label}</p>
-                      <p className="text-[12px] text-ink-black-3">{option.sub}</p>
+                      {preset.label}
                     </button>
                   );
                 })}
               </div>
+
+              <div className="grid grid-cols-2 gap-3 max-w-xs">
+                <Input
+                  id="dailyHours"
+                  label="Hours"
+                  type="number"
+                  min={0}
+                  max={24}
+                  value={dailyHours}
+                  disabled={isProcessing}
+                  onChange={(e) => {
+                    setDailyHours(e.target.value);
+                    if (availabilityError) setAvailabilityError(null);
+                  }}
+                />
+                <Input
+                  id="dailyMins"
+                  label="Minutes"
+                  type="number"
+                  min={0}
+                  max={59}
+                  value={dailyMins}
+                  disabled={isProcessing}
+                  onChange={(e) => {
+                    setDailyMins(e.target.value);
+                    if (availabilityError) setAvailabilityError(null);
+                  }}
+                />
+              </div>
+
+              {availabilityError ? (
+                <p className="text-[13px] text-error">{availabilityError}</p>
+              ) : (
+                <p className="text-[12px] text-ink-black-3">
+                  This is your available study time — not a strict target. You can take breaks or change it anytime.
+                </p>
+              )}
             </div>
 
             <div>

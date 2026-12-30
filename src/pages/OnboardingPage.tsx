@@ -130,9 +130,8 @@ export const OnboardingPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-background flex flex-col">
       <header className="px-4 sm:px-8 h-16 flex items-center justify-between border-b border-border bg-paper-white-2">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center">
           <BrandMark />
-          <span className="text-[18px] font-medium tracking-[-0.02em] text-ink-black">Vitamin</span>
         </div>
         <span className="text-[13px] font-mono text-ink-black-3">
           Step {currentStep + 1} of {steps.length}
